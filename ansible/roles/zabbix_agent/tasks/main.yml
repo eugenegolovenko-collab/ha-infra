@@ -1,0 +1,32 @@
+---
+# roles/zabbix_agent/tasks/main.yml
+
+- name: Install Zabbix 7.4 repository
+  ansible.builtin.dnf:
+    name: "https://repo.zabbix.com/zabbix/7.4/release/amazonlinux/2023/noarch/zabbix-release-latest-7.4.amzn2023.noarch.rpm"
+    state: present
+    disable_gpg_check: true
+
+- name: Clean dnf cache after repo install
+  ansible.builtin.command: dnf clean all
+  changed_when: false
+
+- name: Install Zabbix agent
+  ansible.builtin.dnf:
+    name: zabbix-agent
+    state: present
+
+- name: Configure Zabbix agent
+  ansible.builtin.template:
+    src: zabbix_agentd.conf.j2
+    dest: /etc/zabbix/zabbix_agentd.conf
+    owner: root
+    group: zabbix
+    mode: '0640'
+  notify: restart zabbix-agent
+
+- name: Enable and start Zabbix agent
+  ansible.builtin.systemd:
+    name: zabbix-agent
+    enabled: true
+    state: started

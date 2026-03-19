@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<html>
+<head><title>HA Infrastructure</title></head>
+<body>
+  <h1>Hello from {{ inventory_hostname }}</h1>
+  <p>Server: {{ ansible_facts["hostname"] }}</p>
+  <p>AZ: {{ instance_az | default("unknown") }}</p>
+</body>
+</html>

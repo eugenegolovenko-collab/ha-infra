@@ -1,0 +1,6 @@
+---
+# roles/zabbix_agent/handlers/main.yml
+- name: restart zabbix-agent
+  ansible.builtin.systemd:
+    name: zabbix-agent
+    state: restarted

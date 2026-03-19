@@ -1,0 +1,7 @@
+---
+# roles/zabbix_server/handlers/main.yml
+
+- name: restart zabbix-server
+  ansible.builtin.systemd:
+    name: zabbix-server
+    state: restarted

@@ -1,0 +1,69 @@
+---
+# roles/filebeat/tasks/main.yml
+
+- name: Create swapfile if not exists
+  ansible.builtin.command: dd if=/dev/zero of=/swapfile bs=128M count=8
+  args:
+    creates: /swapfile
+
+- name: Set swapfile permissions
+  ansible.builtin.file:
+    path: /swapfile
+    mode: '0600'
+
+- name: Check if swap is active
+  ansible.builtin.command: swapon --show=NAME --noheadings
+  register: swap_active
+  changed_when: false
+
+- name: Format swapfile
+  ansible.builtin.command: mkswap /swapfile
+  when: '"/swapfile" not in swap_active.stdout'
+  changed_when: false
+
+- name: Enable swap
+  ansible.builtin.command: swapon /swapfile
+  when: '"/swapfile" not in swap_active.stdout'
+  changed_when: false
+
+- name: Add Elastic repo
+  ansible.builtin.copy:
+    dest: /etc/yum.repos.d/elastic.repo
+    content: |
+      [elastic-8.x]
+      name=Elastic repository for 8.x packages
+      baseurl=https://artifacts.elastic.co/packages/8.x/yum
+      gpgcheck=1
+      gpgkey=https://artifacts.elastic.co/GPG-KEY-elasticsearch
+      enabled=1
+      autorefresh=1
+      type=rpm-md
+
+- name: Install Filebeat
+  ansible.builtin.dnf:
+    name: filebeat
+    state: present
+
+- name: Configure Filebeat
+  ansible.builtin.template:
+    src: filebeat.yml.j2
+    dest: /etc/filebeat/filebeat.yml
+    owner: root
+    group: root
+    mode: '0600'
+  notify: restart filebeat
+
+- name: Deploy nginx module config
+  ansible.builtin.template:
+    src: nginx.yml.j2
+    dest: /etc/filebeat/modules.d/nginx.yml
+    owner: root
+    group: root
+    mode: '0644'
+  notify: restart filebeat
+
+- name: Enable and start Filebeat
+  ansible.builtin.systemd:
+    name: filebeat
+    enabled: true
+    state: started

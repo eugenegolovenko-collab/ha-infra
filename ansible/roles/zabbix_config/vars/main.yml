@@ -1,0 +1,97 @@
+---
+# roles/zabbix_server/tasks/main.yml
+# Source: https://www.zabbix.com/download - Amazon Linux 2023, Zabbix 7.4
+
+- name: Install Zabbix 7.4 repository
+  ansible.builtin.dnf:
+    name: "https://repo.zabbix.com/zabbix/7.4/release/amazonlinux/2023/noarch/zabbix-release-latest-7.4.amzn2023.noarch.rpm"
+    state: present
+    disable_gpg_check: true
+
+- name: Clean dnf cache after repo install
+  ansible.builtin.command: dnf clean all
+  changed_when: false
+
+- name: Install MariaDB server
+  ansible.builtin.dnf:
+    name: mariadb105-server
+    state: present
+
+- name: Start and enable MariaDB
+  ansible.builtin.systemd:
+    name: mariadb
+    enabled: true
+    state: started
+
+- name: Install Zabbix server, frontend, agent
+  ansible.builtin.dnf:
+    name:
+      - zabbix-server-mysql
+      - zabbix-web-mysql
+      - zabbix-apache-conf
+      - zabbix-sql-scripts
+      - zabbix-agent
+    state: present
+
+- name: Create Zabbix database and user
+  ansible.builtin.shell: |
+    mysql -u root -e "
+      CREATE DATABASE IF NOT EXISTS zabbix CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+      CREATE USER IF NOT EXISTS 'zabbix'@'localhost' IDENTIFIED BY '{{ zabbix_db_password }}';
+      GRANT ALL PRIVILEGES ON zabbix.* TO 'zabbix'@'localhost';
+      FLUSH PRIVILEGES;
+    "
+  args:
+    creates: /var/lib/mysql/zabbix
+
+- name: Enable log_bin_trust_function_creators before schema import
+  ansible.builtin.shell: |
+    mysql -u root -e "SET GLOBAL log_bin_trust_function_creators = 1;"
+  changed_when: false
+
+- name: Check if Zabbix schema already imported
+  ansible.builtin.shell: |
+    mysql -u root -e \
+      "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='zabbix';" \
+    | tail -1
+  register: db_table_count
+  changed_when: false
+  failed_when: false
+
+- name: Import Zabbix DB schema
+  ansible.builtin.shell: |
+    zcat /usr/share/zabbix/sql-scripts/mysql/server.sql.gz | \
+    mysql --default-character-set=utf8mb4 -u zabbix -p{{ zabbix_db_password }} zabbix
+  when: db_table_count.stdout | trim == "0"
+
+- name: Disable log_bin_trust_function_creators after import
+  ansible.builtin.shell: |
+    mysql -u root -e "SET GLOBAL log_bin_trust_function_creators = 0;"
+  changed_when: false
+
+- name: Set Zabbix DB password in zabbix_server.conf
+  ansible.builtin.lineinfile:
+    path: /etc/zabbix/zabbix_server.conf
+    regexp: '^# DBPassword='
+    line: "DBPassword={{ zabbix_db_password }}"
+  notify: restart zabbix-server
+
+- name: Create Zabbix web config
+  ansible.builtin.template:
+    src: zabbix.conf.php.j2
+    dest: /etc/zabbix/web/zabbix.conf.php
+    owner: apache
+    group: apache
+    mode: '0640'
+  notify: restart zabbix-server
+
+- name: Enable and start Zabbix server, agent, httpd, php-fpm
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop:
+    - zabbix-server
+    - zabbix-agent
+    - httpd
+    - php-fpm

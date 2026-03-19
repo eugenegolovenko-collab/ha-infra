@@ -1,0 +1,84 @@
+---
+# site.yml
+# Use run.sh to deploy — it generates inventory from Terraform output
+# and passes all required variables automatically.
+
+# ─── /etc/hosts on all VMs ───────────────────────────────────────────────────
+- name: Populate /etc/hosts on all VMs
+  hosts: all
+  become: true
+  tags: [always, etc_hosts]
+  roles:
+    - etc_hosts
+
+# ─── Nginx ───────────────────────────────────────────────────────────────────
+- name: Install and configure nginx
+  hosts: web
+  become: true
+  tags: [nginx]
+  roles:
+    - nginx
+
+# ─── Zabbix Server ───────────────────────────────────────────────────────────
+- name: Install Zabbix Server
+  hosts: zabbix_server
+  become: true
+  tags: [zabbix, zabbix_server]
+  vars:
+    zabbix_server_ip: "{{ zabbix_ip }}"
+  roles:
+    - zabbix_server
+    - zabbix_agent
+
+# ─── Zabbix Agent on all other VMs ───────────────────────────────────────────
+- name: Install Zabbix Agent
+  hosts: web:elasticsearch:kibana:bastion
+  become: true
+  tags: [zabbix, zabbix_agent]
+  vars:
+    zabbix_server_ip: "zabbix.ha-infra.internal"
+  roles:
+    - zabbix_agent
+
+# ─── Elasticsearch ───────────────────────────────────────────────────────────
+- name: Install Elasticsearch
+  hosts: elasticsearch
+  become: true
+  tags: [elastic, logs]
+  roles:
+    - elasticsearch
+
+# ─── Kibana ──────────────────────────────────────────────────────────────────
+- name: Install Kibana
+  hosts: kibana
+  become: true
+  tags: [kibana, logs]
+  vars:
+    elasticsearch_ip: "elasticsearch.ha-infra.internal"
+  roles:
+    - kibana
+
+# ─── Filebeat ────────────────────────────────────────────────────────────────
+- name: Install Filebeat on web servers
+  hosts: web
+  become: true
+  tags: [filebeat, logs]
+  vars:
+    elasticsearch_ip: "elasticsearch.ha-infra.internal"
+  roles:
+    - filebeat
+
+# ─── Zabbix: configure hosts and USE dashboard (run after zabbix_server) ─────
+- name: Configure Zabbix via API
+  hosts: localhost
+  gather_facts: false
+  tags: [zabbix, zabbix_config]
+  vars:
+    zabbix_public_ip: "{{ lookup('env','ZABBIX_PUBLIC_IP') }}"
+    web1_ip: "{{ lookup('env','WEB1_IP') }}"
+    web2_ip: "{{ lookup('env','WEB2_IP') }}"
+    elasticsearch_ip: "{{ lookup('env','ELASTIC_IP') }}"
+    kibana_ip: "{{ lookup('env','KIBANA_IP') }}"
+    bastion_ip: "{{ lookup('env','BASTION_IP') }}"
+  roles:
+    - zabbix_config

@@ -1,0 +1,16 @@
+---
+# roles/etc_hosts/tasks/main.yml
+# Registers the FQDN of all VMs in /etc/hosts on each machine.
+# Variables are passed from site.yml via extra-vars or group_vars.
+
+- name: Add all hosts to /etc/hosts
+  ansible.builtin.blockinfile:
+    path: /etc/hosts
+    marker: "# {mark} ANSIBLE MANAGED — ha-infra.internal"
+    block: |
+      {{ web1_ip }}           web-1.ha-infra.internal    web-1
+      {{ web2_ip }}           web-2.ha-infra.internal    web-2
+      {{ elasticsearch_ip }}  elasticsearch.ha-infra.internal  elasticsearch
+      {{ zabbix_ip }}         zabbix.ha-infra.internal   zabbix
+      {{ kibana_ip }}         kibana.ha-infra.internal   kibana
+      {{ bastion_ip }}        bastion.ha-infra.internal  bastion

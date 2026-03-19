@@ -1,0 +1,35 @@
+---
+# roles/kibana/tasks/main.yml
+
+- name: Add Kibana repo
+  ansible.builtin.copy:
+    dest: /etc/yum.repos.d/kibana.repo
+    content: |
+      [kibana-8.x]
+      name=Kibana repository for 8.x packages
+      baseurl=https://artifacts.elastic.co/packages/8.x/yum
+      gpgcheck=1
+      gpgkey=https://artifacts.elastic.co/GPG-KEY-elasticsearch
+      enabled=1
+      autorefresh=1
+      type=rpm-md
+
+- name: Install Kibana
+  ansible.builtin.dnf:
+    name: kibana
+    state: present
+
+- name: Configure Kibana
+  ansible.builtin.template:
+    src: kibana.yml.j2
+    dest: /etc/kibana/kibana.yml
+    owner: root
+    group: kibana
+    mode: '0660'
+  notify: restart kibana
+
+- name: Enable and start Kibana
+  ansible.builtin.systemd:
+    name: kibana
+    enabled: true
+    state: started

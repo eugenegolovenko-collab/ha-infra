@@ -1,0 +1,6 @@
+---
+# roles/elasticsearch/handlers/main.yml
+- name: restart elasticsearch
+  ansible.builtin.systemd:
+    name: elasticsearch
+    state: restarted

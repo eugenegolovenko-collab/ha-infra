@@ -1,0 +1,6 @@
+# Auto-generated inventory — contains real IP addresses
+inventory/hosts.yml
+
+# Never commit vault password
+.vault_pass
+*.vault_pass

@@ -1,0 +1,498 @@
+---
+# roles/zabbix_config/tasks/main.yml
+# Zabbix 7.x API: token passed via HTTP header Authorization: Bearer <token>
+
+- name: Get Zabbix API auth token
+  ansible.builtin.uri:
+    url: "{{ zabbix_url }}/api_jsonrpc.php"
+    method: POST
+    headers:
+      Content-Type: "application/json"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      method: "user.login"
+      params:
+        username: "{{ zabbix_user }}"
+        password: "{{ zabbix_pass }}"
+      id: 1
+    return_content: true
+  register: zabbix_auth
+  until: zabbix_auth.status == 200
+  retries: 10
+  delay: 24
+
+- name: Set auth token fact
+  ansible.builtin.set_fact:
+    zabbix_token: "{{ zabbix_auth.json.result }}"
+
+- name: Create host groups
+  ansible.builtin.uri:
+    url: "{{ zabbix_url }}/api_jsonrpc.php"
+    method: POST
+    headers:
+      Content-Type: "application/json"
+      Authorization: "Bearer {{ zabbix_token }}"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      method: "hostgroup.create"
+      params:
+        name: "{{ item }}"
+      id: 1
+  loop:
+    - "Web Servers"
+    - "Databases"
+    - "Monitoring"
+  register: group_result
+  failed_when:
+    - group_result.json.error is defined
+    - group_result.json.error.data is not search("already exist")
+
+- name: Get host group IDs
+  ansible.builtin.uri:
+    url: "{{ zabbix_url }}/api_jsonrpc.php"
+    method: POST
+    headers:
+      Content-Type: "application/json"
+      Authorization: "Bearer {{ zabbix_token }}"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      method: "hostgroup.get"
+      params:
+        output: ["groupid", "name"]
+        filter:
+          name: ["Web Servers", "Databases", "Monitoring"]
+      id: 1
+  register: zabbix_groups
+
+- name: Build group name to id map
+  ansible.builtin.set_fact:
+    group_map: "{{ group_map | default({}) | combine({item.name: item.groupid}) }}"
+  loop: "{{ zabbix_groups.json.result }}"
+
+- name: Get template IDs
+  ansible.builtin.uri:
+    url: "{{ zabbix_url }}/api_jsonrpc.php"
+    method: POST
+    headers:
+      Content-Type: "application/json"
+      Authorization: "Bearer {{ zabbix_token }}"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      method: "template.get"
+      params:
+        output: ["templateid", "name"]
+        filter:
+          name:
+            - "Linux by Zabbix agent"
+            - "Nginx by Zabbix agent"
+      id: 1
+  register: zabbix_templates
+
+- name: Build template name to id map
+  ansible.builtin.set_fact:
+    template_map: "{{ template_map | default({}) | combine({item.name: item.templateid}) }}"
+  loop: "{{ zabbix_templates.json.result }}"
+
+- name: Create hosts in Zabbix
+  ansible.builtin.uri:
+    url: "{{ zabbix_url }}/api_jsonrpc.php"
+    method: POST
+    headers:
+      Content-Type: "application/json"
+      Authorization: "Bearer {{ zabbix_token }}"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      method: "host.create"
+      params:
+        host: "{{ item.name }}"
+        name: "{{ item.name }}.ha-infra.internal"
+        interfaces:
+          - type: 1
+            main: 1
+            useip: 1
+            ip: "{{ item.ip }}"
+            dns: ""
+            port: "10050"
+        groups:
+          - groupid: "{{ group_map[item.group] }}"
+        templates: "{{ item.templates | map('extract', template_map) | select('defined') | map('community.general.dict_kv', 'templateid') | list }}"
+      id: 1
+  loop: "{{ zabbix_hosts }}"
+  register: host_result
+  failed_when:
+    - host_result.json.error is defined
+    - host_result.json.error.data is not search("already exist")
+
+# USE Dashboard
+# 12 widgets, 3 columns x 4 rows
+# Row 0 (y=0):  CPU  — Web Servers | Databases    | Monitoring
+# Row 1 (y=5):  RAM  — Web Servers | Databases    | Monitoring
+# Row 2 (y=10): Disk — Web Servers | Databases    | Monitoring
+# Row 3 (y=15): Nginx Req/sec      | Network Bits | Active Problems
+
+- name: Create USE Dashboard
+  ansible.builtin.uri:
+    url: "{{ zabbix_url }}/api_jsonrpc.php"
+    method: POST
+    headers:
+      Content-Type: "application/json"
+      Authorization: "Bearer {{ zabbix_token }}"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      method: "dashboard.create"
+      params:
+        name: "USE Metrics"
+        display_period: 30
+        auto_start: 1
+        pages:
+          - name: "USE Overview"
+            widgets:
+
+              # CPU
+              - type: "svggraph"
+                name: "CPU — Web Servers"
+                x: 0
+                y: 0
+                width: 8
+                height: 8
+                fields:
+                  - type: 2
+                    name: "ds.0.groupids.0"
+                    value: "{{ group_map['Web Servers'] }}"
+                  - type: 1
+                    name: "ds.0.items.0"
+                    value: "CPU utilization"
+
+              - type: "svggraph"
+                name: "CPU — Databases"
+                x: 8
+                y: 0
+                width: 8
+                height: 8
+                fields:
+                  - type: 2
+                    name: "ds.0.groupids.0"
+                    value: "{{ group_map['Databases'] }}"
+                  - type: 1
+                    name: "ds.0.items.0"
+                    value: "CPU utilization"
+
+              - type: "svggraph"
+                name: "CPU — Monitoring"
+                x: 16
+                y: 0
+                width: 8
+                height: 8
+                fields:
+                  - type: 2
+                    name: "ds.0.groupids.0"
+                    value: "{{ group_map['Monitoring'] }}"
+                  - type: 1
+                    name: "ds.0.items.0"
+                    value: "CPU utilization"
+
+              # RAM
+              - type: "svggraph"
+                name: "RAM — Web Servers"
+                x: 0
+                y: 8
+                width: 8
+                height: 8
+                fields:
+                  - type: 2
+                    name: "ds.0.groupids.0"
+                    value: "{{ group_map['Web Servers'] }}"
+                  - type: 1
+                    name: "ds.0.items.0"
+                    value: "Available memory in %"
+
+              - type: "svggraph"
+                name: "RAM — Databases"
+                x: 8
+                y: 8
+                width: 8
+                height: 8
+                fields:
+                  - type: 2
+                    name: "ds.0.groupids.0"
+                    value: "{{ group_map['Databases'] }}"
+                  - type: 1
+                    name: "ds.0.items.0"
+                    value: "Available memory in %"
+
+              - type: "svggraph"
+                name: "RAM — Monitoring"
+                x: 16
+                y: 8
+                width: 8
+                height: 8
+                fields:
+                  - type: 2
+                    name: "ds.0.groupids.0"
+                    value: "{{ group_map['Monitoring'] }}"
+                  - type: 1
+                    name: "ds.0.items.0"
+                    value: "Available memory in %"
+
+              # Disk
+              - type: "svggraph"
+                name: "Disk — Web Servers"
+                x: 0
+                y: 16
+                width: 8
+                height: 8
+                fields:
+                  - type: 2
+                    name: "ds.0.groupids.0"
+                    value: "{{ group_map['Web Servers'] }}"
+                  - type: 1
+                    name: "ds.0.items.0"
+                    value: "FS [/]: Space: Used, in %"
+
+              - type: "svggraph"
+                name: "Disk — Databases"
+                x: 8
+                y: 16
+                width: 8
+                height: 8
+                fields:
+                  - type: 2
+                    name: "ds.0.groupids.0"
+                    value: "{{ group_map['Databases'] }}"
+                  - type: 1
+                    name: "ds.0.items.0"
+                    value: "FS [/]: Space: Used, in %"
+
+              - type: "svggraph"
+                name: "Disk — Monitoring"
+                x: 16
+                y: 16
+                width: 8
+                height: 8
+                fields:
+                  - type: 2
+                    name: "ds.0.groupids.0"
+                    value: "{{ group_map['Monitoring'] }}"
+                  - type: 1
+                    name: "ds.0.items.0"
+                    value: "FS [/]: Space: Used, in %"
+
+              # Web Servers - additional metrics
+              - type: "svggraph"
+                name: "Nginx — Requests per second"
+                x: 0
+                y: 24
+                width: 8
+                height: 8
+                fields:
+                  - type: 2
+                    name: "ds.0.groupids.0"
+                    value: "{{ group_map['Web Servers'] }}"
+                  - type: 1
+                    name: "ds.0.items.0"
+                    value: "Requests per second"
+
+              - type: "svggraph"
+                name: "Network — Bits received"
+                x: 8
+                y: 24
+                width: 8
+                height: 8
+                fields:
+                  - type: 2
+                    name: "ds.0.groupids.0"
+                    value: "{{ group_map['Web Servers'] }}"
+                  - type: 1
+                    name: "ds.0.items.0"
+                    value: "Interface ens5: Bits received"
+
+              # Active Problems
+              - type: "problems"
+                name: "Active Problems"
+                x: 16
+                y: 24
+                width: 8
+                height: 8
+                fields:
+                  - type: 0
+                    name: "show"
+                    value: "3"
+      id: 1
+  register: dashboard_result
+  failed_when:
+    - dashboard_result.json.error is defined
+    - dashboard_result.json.error.data is not search("already exist")
+
+# Triggers
+- name: Build trigger expressions
+  ansible.builtin.set_fact:
+    expr_cpu: "{{ zabbix_trigger_hosts | map('regex_replace', '^(.+)$', 'avg(/\\1/system.cpu.util,5m)>85') | join(' or ') }}"
+    expr_mem: "{{ zabbix_trigger_hosts | map('regex_replace', '^(.+)$', 'avg(/\\1/vm.memory.utilization,5m)>90') | join(' or ') }}"
+
+- name: Create CPU threshold trigger >85%
+  ansible.builtin.uri:
+    url: "{{ zabbix_url }}/api_jsonrpc.php"
+    method: POST
+    headers:
+      Content-Type: "application/json"
+      Authorization: "Bearer {{ zabbix_token }}"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      method: "trigger.create"
+      params:
+        description: "CPU utilization > 85% on {HOST.NAME}"
+        expression: "{{ expr_cpu }}"
+        priority: 3
+        status: 0
+      id: 1
+  register: trigger_cpu
+  failed_when:
+    - trigger_cpu.json.error is defined
+    - trigger_cpu.json.error.data is not search("already exist")
+
+- name: Create Memory threshold trigger >90%
+  ansible.builtin.uri:
+    url: "{{ zabbix_url }}/api_jsonrpc.php"
+    method: POST
+    headers:
+      Content-Type: "application/json"
+      Authorization: "Bearer {{ zabbix_token }}"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      method: "trigger.create"
+      params:
+        description: "Memory utilization > 90% on {HOST.NAME}"
+        expression: "{{ expr_mem }}"
+        priority: 4
+        status: 0
+      id: 1
+  register: trigger_mem
+  failed_when:
+    - trigger_mem.json.error is defined
+    - trigger_mem.json.error.data is not search("already exist")
+
+- name: Get host IDs for web servers
+  ansible.builtin.uri:
+    url: "{{ zabbix_url }}/api_jsonrpc.php"
+    method: POST
+    headers:
+      Content-Type: "application/json"
+      Authorization: "Bearer {{ zabbix_token }}"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      method: "host.get"
+      params:
+        output: ["hostid", "host"]
+        filter:
+          host: ["web-1", "web-2"]
+      id: 1
+  register: web_hosts
+
+- name: Build host name to id map
+  ansible.builtin.set_fact:
+    host_map: "{{ host_map | default({}) | combine({item.host: item.hostid}) }}"
+  loop: "{{ web_hosts.json.result }}"
+
+- name: Force LLD execution for filesystem discovery
+  ansible.builtin.uri:
+    url: "{{ zabbix_url }}/api_jsonrpc.php"
+    method: POST
+    headers:
+      Content-Type: "application/json"
+      Authorization: "Bearer {{ zabbix_token }}"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      method: "discoveryrule.get"
+      params:
+        output: ["itemid", "key_", "hostid"]
+        hostids: ["{{ host_map['web-1'] }}", "{{ host_map['web-2'] }}"]
+        filter:
+          key_: "vfs.fs.discovery"
+      id: 1
+  register: lld_rules
+
+- name: Wait for filesystem LLD items to appear on web-1
+  ansible.builtin.uri:
+    url: "{{ zabbix_url }}/api_jsonrpc.php"
+    method: POST
+    headers:
+      Content-Type: "application/json"
+      Authorization: "Bearer {{ zabbix_token }}"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      method: "item.get"
+      params:
+        output: ["itemid", "key_"]
+        hostids: ["{{ host_map['web-1'] }}"]
+        search:
+          key_: "vfs.fs.dependent.size[/,pused]"
+      id: 1
+  register: fs_item_check
+  until: fs_item_check.json.result | length > 0
+  retries: 20
+  delay: 30
+  ignore_errors: true
+
+- name: Wait for filesystem LLD items to appear on web-2
+  ansible.builtin.uri:
+    url: "{{ zabbix_url }}/api_jsonrpc.php"
+    method: POST
+    headers:
+      Content-Type: "application/json"
+      Authorization: "Bearer {{ zabbix_token }}"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      method: "item.get"
+      params:
+        output: ["itemid", "key_"]
+        hostids: ["{{ host_map['web-2'] }}"]
+        search:
+          key_: "vfs.fs.dependent.size[/,pused]"
+      id: 1
+  register: fs_item_check_web2
+  until: fs_item_check_web2.json.result | length > 0
+  retries: 20
+  delay: 30
+  ignore_errors: true
+
+- name: Create Disk threshold trigger >80%
+  ansible.builtin.uri:
+    url: "{{ zabbix_url }}/api_jsonrpc.php"
+    method: POST
+    headers:
+      Content-Type: "application/json"
+      Authorization: "Bearer {{ zabbix_token }}"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      method: "trigger.create"
+      params:
+        description: "Disk usage > 80% on {HOST.NAME}"
+        expression: "last(/web-1/vfs.fs.dependent.size[/,pused])>80 or last(/web-2/vfs.fs.dependent.size[/,pused])>80"
+        priority: 2
+        status: 0
+      id: 1
+  register: trigger_disk
+  failed_when:
+    - trigger_disk.json.error is defined
+    - trigger_disk.json.error.data is not search("already exist")
+  when: fs_item_check.json.result | length > 0 and fs_item_check_web2.json.result | length > 0
+
+- name: Warn if filesystem items not yet discovered
+  ansible.builtin.debug:
+    msg: >
+      WARNING: LLD has not yet completed on one of the web servers.
+      Re-run: ansible-playbook site.yml --tags zabbix_config
+  when: fs_item_check.json.result | length == 0 or fs_item_check_web2.json.result | length == 0

@@ -1,0 +1,14 @@
+---
+# roles/zabbix_server/defaults/main.yml
+#
+# zabbix_db_password is stored encrypted with ansible-vault.
+# To generate your own encrypted value:
+#
+#   ansible-vault encrypt_string 'YourPasswordHere' --name 'zabbix_db_password'
+#
+# Then replace the vault block below with the output.
+
+zabbix_db_password: !vault |
+  $ANSIBLE_VAULT;1.1;AES256
+  # Replace this block with output of:
+  # ansible-vault encrypt_string 'YourPasswordHere' --name 'zabbix_db_password'

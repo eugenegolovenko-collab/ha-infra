@@ -1,0 +1,98 @@
+---
+# roles/elasticsearch/tasks/main.yml
+
+- name: Create swapfile if not exists
+  ansible.builtin.command: dd if=/dev/zero of=/swapfile bs=128M count=8
+  args:
+    creates: /swapfile
+
+- name: Set swapfile permissions
+  ansible.builtin.file:
+    path: /swapfile
+    mode: '0600'
+
+- name: Check if swap is active
+  ansible.builtin.command: swapon --show=NAME --noheadings
+  register: swap_active
+  changed_when: false
+
+- name: Format swapfile
+  ansible.builtin.command: mkswap /swapfile
+  when: '"/swapfile" not in swap_active.stdout'
+  changed_when: false
+
+- name: Enable swap
+  ansible.builtin.command: swapon /swapfile
+  when: '"/swapfile" not in swap_active.stdout'
+  changed_when: false
+
+- name: Add Elastic repo
+  ansible.builtin.copy:
+    dest: /etc/yum.repos.d/elastic.repo
+    content: |
+      [elastic-8.x]
+      name=Elastic repository for 8.x packages
+      baseurl=https://artifacts.elastic.co/packages/8.x/yum
+      gpgcheck=1
+      gpgkey=https://artifacts.elastic.co/GPG-KEY-elasticsearch
+      enabled=1
+      autorefresh=1
+      type=rpm-md
+
+- name: Install Elasticsearch
+  ansible.builtin.dnf:
+    name: elasticsearch
+    state: present
+
+- name: Create Elasticsearch dirs with correct permissions
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: elasticsearch
+    group: elasticsearch
+    mode: '0755'
+  loop:
+    - /usr/share/elasticsearch/logs
+    - /usr/share/elasticsearch/data
+    - /var/log/elasticsearch
+    - /var/lib/elasticsearch
+
+- name: Fix permissions on /usr/share/elasticsearch
+  ansible.builtin.file:
+    path: /usr/share/elasticsearch
+    owner: root
+    group: elasticsearch
+    mode: '0775'
+    state: directory
+
+- name: Deploy Elasticsearch config
+  ansible.builtin.template:
+    src: elasticsearch.yml.j2
+    dest: /etc/elasticsearch/elasticsearch.yml
+    owner: root
+    group: elasticsearch
+    mode: '0660'
+  notify: restart elasticsearch
+
+- name: Set JVM heap to 256m
+  ansible.builtin.copy:
+    dest: /etc/elasticsearch/jvm.options.d/heap.options
+    content: |
+      -Xms256m
+      -Xmx256m
+    owner: root
+    group: elasticsearch
+    mode: '0660'
+  notify: restart elasticsearch
+
+- name: Remove conflicting SSL keystore entries
+  ansible.builtin.shell: |
+    /usr/share/elasticsearch/bin/elasticsearch-keystore remove xpack.security.transport.ssl.keystore.secure_password 2>/dev/null || true
+    /usr/share/elasticsearch/bin/elasticsearch-keystore remove xpack.security.transport.ssl.truststore.secure_password 2>/dev/null || true
+  changed_when: false
+
+- name: Enable and start Elasticsearch
+  ansible.builtin.systemd:
+    name: elasticsearch
+    enabled: true
+    state: started
